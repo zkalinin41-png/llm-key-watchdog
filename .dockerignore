@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+.llm-key-watchdog
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+*.sqlite
+*.sarif
+tests
+docs

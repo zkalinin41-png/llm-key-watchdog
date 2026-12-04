@@ -1,0 +1,88 @@
+# Copy to watchdog.yaml (gitignored) and fill secrets via the environment.
+# Nothing in this file enables a live kill switch.
+
+state_path: .llm-key-watchdog/state.sqlite
+watch_interval_seconds: 300
+
+providers:
+  openai:
+    enabled: false
+    bucket_width: 1h
+    lookback_hours: 72
+    admin_key_env: OPENAI_ADMIN_KEY
+  anthropic:
+    enabled: false
+    bucket_width: 1h
+    lookback_hours: 72
+    admin_key_env: ANTHROPIC_ADMIN_KEY
+  bedrock:
+    enabled: false
+    regions:
+      - us-east-1
+    period_seconds: 300
+    lookback_hours: 24
+    cost_explorer: false
+    max_models: 50
+
+detect:
+  method: median_mad
+  mad_z_threshold: 3.5
+  ewma_alpha: 0.3
+  ewma_z_threshold: 3.0
+  min_baseline_points: 8
+  min_absolute_tokens: 10000
+  min_absolute_usd: 1.0
+  min_absolute_invocations: 100
+  first_seen_models: true
+  first_seen_regions: true
+  first_seen_warmup_buckets: 24
+  off_hours:
+    enabled: true
+    timezone: America/New_York
+    start: "09:00"
+    end: "18:00"
+    days: [0, 1, 2, 3, 4]
+    min_tokens: 10000
+    min_usd: 1.0
+  budgets: []
+
+notify:
+  slack:
+    enabled: false
+    webhook_url_env: SLACK_WEBHOOK_URL
+  telegram:
+    enabled: false
+    bot_token_env: TELEGRAM_BOT_TOKEN
+    chat_id_env: TELEGRAM_CHAT_ID
+  webhook:
+    enabled: false
+    url_env: WEBHOOK_URL
+  email:
+    enabled: false
+    host_env: SMTP_HOST
+    port: 587
+    username_env: SMTP_USER
+    password_env: SMTP_PASSWORD
+    sender_env: SMTP_FROM
+    recipient_env: ALERT_EMAIL_TO
+    starttls: true
+
+enforce:
+  enabled: false
+  live: false
+  cooldown_seconds: 3600
+  max_actions_per_hour: 3
+  openai_action: delete_key
+  anthropic_action: disable_key
+  aws_action: deactivate_access_key
+  min_severity: high
+  kinds:
+    - token_spike
+    - spend_spike
+    - budget
+  targets: []
+
+scan:
+  min_entropy: 3.0
+  git_history_max_commits: 200
+  max_file_bytes: 1000000

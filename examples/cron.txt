@@ -1,0 +1,3 @@
+# Run one check every 15 minutes. Enforcement stays off unless the config
+# sets enforce.enabled and enforce.live AND you add --enforce.
+*/15 * * * * cd /opt/llm-key-watchdog && .venv/bin/llm-key-watchdog check --config /etc/llm-key-watchdog/watchdog.yaml
