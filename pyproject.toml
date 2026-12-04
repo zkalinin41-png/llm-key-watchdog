@@ -54,6 +54,9 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["llm_key_watchdog", "tests"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E501"]
 

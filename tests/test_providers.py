@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from tests.conftest import FIXTURES
 
 from llm_key_watchdog.config import BedrockConfig, HttpProviderConfig
 from llm_key_watchdog.providers.anthropic import (
@@ -16,6 +15,7 @@ from llm_key_watchdog.providers.anthropic import (
 )
 from llm_key_watchdog.providers.bedrock import BedrockProvider
 from llm_key_watchdog.providers.openai import OpenAIProvider
+from tests.conftest import FIXTURES
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 
