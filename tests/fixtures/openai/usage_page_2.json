@@ -1,0 +1,23 @@
+{
+  "object": "page",
+  "data": [
+    {
+      "object": "bucket",
+      "start_time": 1764550800,
+      "end_time": 1764554400,
+      "results": [
+        {
+          "object": "organization.usage.completions.result",
+          "input_tokens": 20,
+          "output_tokens": 5,
+          "num_model_requests": 1,
+          "project_id": "proj_abc",
+          "api_key_id": "key_abc",
+          "model": "gpt-4.1"
+        }
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

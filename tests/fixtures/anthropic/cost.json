@@ -1,0 +1,23 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-12-01T00:00:00Z",
+      "ending_at": "2026-12-01T01:00:00Z",
+      "group": {
+        "model": "claude-sonnet-5",
+        "api_key_id": "apikey_synth",
+        "workspace_id": "wrkspc_synth",
+        "inference_geo": "us"
+      },
+      "cost": {
+        "currency": "USD",
+        "amount": "41280.000000",
+        "list_amount": "51600.000000",
+        "requests": 3
+      }
+    }
+  ],
+  "has_more": false,
+  "next_page": null,
+  "data_refreshed_at": "2026-12-02T00:00:00Z"
+}

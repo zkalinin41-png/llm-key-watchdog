@@ -1,0 +1,46 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-12-01T00:00:00Z",
+      "ending_at": "2026-12-01T01:00:00Z",
+      "group": {
+        "model": "claude-sonnet-5",
+        "api_key_id": "apikey_synth",
+        "workspace_id": "wrkspc_synth",
+        "inference_geo": "us"
+      },
+      "usage": {
+        "uncached_input_tokens": 100,
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 10,
+          "ephemeral_5m_input_tokens": 5
+        },
+        "cache_read_input_tokens": 20,
+        "output_tokens": 40,
+        "total_tokens": 175,
+        "requests": 3
+      }
+    },
+    {
+      "starting_at": "2026-12-03T00:00:00Z",
+      "ending_at": "2026-12-03T01:00:00Z",
+      "group": {
+        "model": "claude-sonnet-5",
+        "api_key_id": "apikey_synth",
+        "workspace_id": "wrkspc_synth",
+        "inference_geo": "us"
+      },
+      "usage": {
+        "uncached_input_tokens": 1,
+        "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
+        "cache_read_input_tokens": 0,
+        "output_tokens": 1,
+        "total_tokens": 2,
+        "requests": 1
+      }
+    }
+  ],
+  "has_more": false,
+  "next_page": null,
+  "data_refreshed_at": "2026-12-02T00:00:00Z"
+}
