@@ -1,5 +1,7 @@
 # Example only. This file is not in .github/workflows, so it does not run here.
 # The package is not published on PyPI. Install it from this repository.
+# For the key scanner alone, use the composite action in action.yml at the
+# repository root: zkalinin41-png/llm-key-watchdog@main
 name: llm-key-watchdog
 on:
   schedule:

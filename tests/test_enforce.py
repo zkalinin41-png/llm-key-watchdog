@@ -237,6 +237,80 @@ def test_cooldown_blocks_a_second_live_call() -> None:
     assert calls["n"] == 1
 
 
+def test_live_http_and_iam_errors_are_skipped() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("dns failed", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    denied = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(429, json={"error": "slow"})))
+    from llm_key_watchdog.enforce import runner
+
+    original = runner._http_client
+    runner._http_client = lambda: client  # type: ignore[method-assign, assignment]
+    try:
+        config = synthetic_config()
+        config = replace(
+            config,
+            openai=replace(config.openai, admin_key="test-admin"),
+            enforce=replace(config.enforce, enabled=True, live=True),
+        )
+        store = Store(":memory:")
+        actions = plan_actions(config, store, [_alert()], mode="live", now=DEMO_NOW)
+        runner._http_client = lambda: denied  # type: ignore[method-assign, assignment]
+        later = plan_actions(config, store, [_alert()], mode="live", now=DEMO_NOW + timedelta(hours=2))
+        store.close()
+    finally:
+        runner._http_client = original  # type: ignore[method-assign]
+        client.close()
+        denied.close()
+    assert actions[0].executed is False
+    assert "ConnectError" in actions[0].skipped_reason
+    assert "test-admin" not in actions[0].skipped_reason
+    assert later[0].executed is False
+    assert "429" in later[0].skipped_reason
+
+    class ClientError(Exception):
+        def __init__(self) -> None:
+            super().__init__("denied")
+            self.response = {"Error": {"Code": "AccessDenied"}}
+
+    class IAM:
+        def update_access_key(self, **kwargs: Any) -> None:
+            raise ClientError()
+
+    set_aws_factory(lambda service, region: IAM())
+    try:
+        aws_config = replace(
+            synthetic_config(),
+            enforce=replace(
+                synthetic_config().enforce,
+                enabled=True,
+                live=True,
+                targets=(
+                    EnforceTarget(
+                        provider="aws",
+                        iam_user="ci-bot",
+                        access_key_id="AKIA" + "1B2C3D4E5F6G7H8I",
+                        when_key_unknown=True,
+                    ),
+                ),
+            ),
+        )
+        store = Store(":memory:")
+        aws_actions = plan_actions(
+            aws_config,
+            store,
+            [_alert(provider="bedrock", project_id="", key_id="", region="us-east-1")],
+            mode="live",
+            now=DEMO_NOW,
+        )
+        store.close()
+    finally:
+        set_aws_factory(None)
+    assert aws_actions[0].executed is False
+    assert "AccessDenied" in aws_actions[0].skipped_reason
+
+
 def json_body(request: httpx.Request) -> object:
     return json.loads(request.content.decode())
 

@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from llm_key_watchdog import __version__
-from llm_key_watchdog.config import ScanConfig, load_config
+from llm_key_watchdog.config import ScanConfig, describe_config, load_config, resolve_config_path
 from llm_key_watchdog.demo import DEMO_NOW, synthetic_config, synthetic_samples
 from llm_key_watchdog.errors import ConfigError, WatchdogError
-from llm_key_watchdog.scan.sarif import render_sarif
+from llm_key_watchdog.forecast import format_forecast, project_month
+from llm_key_watchdog.scan.sarif import write_sarif
 from llm_key_watchdog.scan.scanner import scan_path
 from llm_key_watchdog.service import check_exit_code, run_check
+from llm_key_watchdog.store import Store
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,6 +35,10 @@ def main(argv: list[str] | None = None) -> int:
             return _check(args)
         if args.command == "watch":
             return _watch(args)
+        if args.command == "validate":
+            return _validate(args)
+        if args.command == "forecast":
+            return _forecast(args)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -71,6 +78,12 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--git-history", action="store_true", help="Also scan recent git patches.")
     scan.add_argument("--sarif", help="Write a SARIF 2.1.0 report to this path.")
     scan.add_argument("--no-env", action="store_true", help="Do not scan process environment variables.")
+
+    validate = sub.add_parser("validate", help="Load the config and print what it enables. No network.")
+    validate.add_argument("--config")
+
+    forecast = sub.add_parser("forecast", help="Project stored spend to the end of the month. No network.")
+    forecast.add_argument("--config")
     return parser
 
 
@@ -122,8 +135,37 @@ def _scan(args: argparse.Namespace) -> int:
     if not findings:
         print("No leaked-key findings.")
     if args.sarif:
-        Path(args.sarif).write_text(render_sarif(findings), encoding="utf-8")
+        write_sarif(Path(args.sarif), findings)
     return 1 if findings else 0
+
+
+def _validate(args: argparse.Namespace) -> int:
+    source = resolve_config_path(_config_path(args))
+    config = load_config(source)
+    label = source if source else "defaults (no config file)"
+    print(describe_config(config, label), end="")
+    return 0
+
+
+def _forecast(args: argparse.Namespace) -> int:
+    config = load_config(_config_path(args))
+    path = config.state_path
+    if path != ":memory:":
+        target = Path(path)
+        if not target.exists():
+            print(f"state database not found: {path}", file=sys.stderr)
+            print("Run check once so closed cost buckets are stored.", file=sys.stderr)
+            return 2
+        if not target.is_file():
+            print(f"state database is not a file: {path}", file=sys.stderr)
+            return 2
+    store = Store(path, create=False)
+    try:
+        text = format_forecast(project_month(config, store, now=datetime.now(UTC)))
+    finally:
+        store.close()
+    print(text, end="")
+    return 0
 
 
 def _config_path(args: argparse.Namespace) -> str | None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from llm_key_watchdog.config import ScanConfig
-from llm_key_watchdog.errors import WatchdogError
+from llm_key_watchdog.errors import WatchdogError, io_reason
 from llm_key_watchdog.scan.patterns import find_in_line
 
 _SKIP_SUFFIXES = {
@@ -62,8 +62,13 @@ def scan_path(
         raise WatchdogError(f"scan path does not exist: {root}")
     findings: list[Finding] = []
     if root.is_file():
-        _scan_file(root, root.parent, config, findings)
+        _scan_file(root, root.parent, config, findings, required=True)
     else:
+        try:
+            listing = os.scandir(root)
+        except OSError as exc:
+            raise WatchdogError(f"cannot read {root}: {io_reason(exc)}") from exc
+        listing.close()
         _walk(root, config, findings)
         if git_history:
             _scan_git(root, config, findings)
@@ -116,18 +121,23 @@ def _scan_file(
     findings: list[Finding],
     *,
     relative: str | None = None,
+    required: bool = False,
 ) -> None:
     if path.suffix.lower() in _SKIP_SUFFIXES:
         return
     try:
         size = path.stat().st_size
-    except OSError:
+    except OSError as exc:
+        if required:
+            raise WatchdogError(f"cannot read {path}: {io_reason(exc)}") from exc
         return
     if size > config.max_file_bytes:
         return
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError as exc:
+        if required:
+            raise WatchdogError(f"cannot read {path}: {io_reason(exc)}") from exc
         return
     if "\0" in text:
         return
@@ -183,29 +193,27 @@ def _scan_env(config: ScanConfig, findings: list[Finding]) -> None:
             )
 
 
+def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as exc:
+        raise WatchdogError("git is not installed; cannot scan git history") from exc
+    except OSError as exc:
+        raise WatchdogError(f"cannot run git: {io_reason(exc)}") from exc
+
+
 def _scan_git(root: Path, config: ScanConfig, findings: list[Finding]) -> None:
-    probe = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    probe = _git(root, ["rev-parse", "--is-inside-work-tree"])
     if probe.returncode != 0:
         raise WatchdogError(f"{root} is not a git work tree; cannot scan git history")
-    log = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "log",
-            "-p",
-            f"-n{config.git_history_max_commits}",
-            "--all",
-            "--",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+    log = _git(
+        root,
+        ["log", "-p", f"-n{config.git_history_max_commits}", "--all", "--"],
     )
     if log.returncode != 0:
         detail = (log.stderr or "git log failed").strip()

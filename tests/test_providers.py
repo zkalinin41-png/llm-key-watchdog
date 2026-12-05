@@ -5,8 +5,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 
 from llm_key_watchdog.config import BedrockConfig, HttpProviderConfig
+from llm_key_watchdog.errors import ProviderError
 from llm_key_watchdog.providers.anthropic import (
     ANTHROPIC_BETA,
     ANTHROPIC_VERSION,
@@ -203,3 +205,99 @@ def test_bedrock_metrics_and_cost_explorer() -> None:
     assert costs[0].model == "Claude Sonnet 5"
     assert costs[0].cost_usd == 3.5
     assert costs[0].region == "us-east-1"
+
+
+def test_openai_status_timeout_and_body_errors() -> None:
+    for status in (401, 429, 500):
+
+        def handler(request: httpx.Request, code: int = status) -> httpx.Response:
+            return httpx.Response(code, json={"error": "nope"})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with pytest.raises(ProviderError, match=f"HTTP {status}") as caught:
+            OpenAIProvider(_openai_config(), client).fetch(start=NOW - timedelta(hours=1), end=NOW, now=NOW)
+        client.close()
+        assert "test-admin-key" not in str(caught.value)
+
+    def timed_out(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("slow", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(timed_out))
+    with pytest.raises(ProviderError, match="timed out"):
+        OpenAIProvider(_openai_config(), client).fetch(start=NOW - timedelta(hours=1), end=NOW, now=NOW)
+    client.close()
+
+    def garbage(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"not-json")
+
+    client = httpx.Client(transport=httpx.MockTransport(garbage))
+    with pytest.raises(ProviderError, match="not JSON"):
+        OpenAIProvider(_openai_config(), client).fetch(start=NOW - timedelta(hours=1), end=NOW, now=NOW)
+    client.close()
+
+
+def test_anthropic_http_400() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="organization is hipaa")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderError, match="HTTP 400") as caught:
+        AnthropicProvider(_anthropic_config(), client).fetch(start=NOW - timedelta(hours=1), end=NOW, now=NOW)
+    client.close()
+    assert "test-admin-key" not in str(caught.value)
+
+
+def test_bedrock_access_denied_and_missing_credentials() -> None:
+    class ClientError(Exception):
+        def __init__(self) -> None:
+            super().__init__("denied")
+            self.response = {"Error": {"Code": "AccessDenied"}}
+
+    class Denied:
+        def list_metrics(self, **kwargs: object) -> dict[str, object]:
+            raise ClientError()
+
+    config = BedrockConfig(True, ("us-east-1",), 300, 24, False, 10)
+    with pytest.raises(ProviderError, match="list_metrics returned AccessDenied"):
+        BedrockProvider(config, lambda service, region: Denied()).fetch(
+            start=NOW - timedelta(hours=1),
+            end=NOW,
+            now=NOW,
+        )
+
+    class NoCredentialsError(Exception):
+        pass
+
+    def factory(service: str, region: str) -> object:
+        raise NoCredentialsError("no creds")
+
+    with pytest.raises(ProviderError, match="cloudwatch client failed \\(NoCredentialsError\\)") as caught:
+        BedrockProvider(config, factory).fetch(start=NOW - timedelta(hours=1), end=NOW, now=NOW)
+    assert "no creds" not in str(caught.value)
+
+
+def test_cost_explorer_client_error_is_a_warning() -> None:
+    class ClientError(Exception):
+        def __init__(self) -> None:
+            super().__init__("denied")
+            self.response = {"Error": {"Code": "AccessDeniedException"}}
+
+    class QuietWatch:
+        def list_metrics(self, **kwargs: object) -> dict[str, list[object]]:
+            return {"Metrics": []}
+
+        def get_metric_data(self, **kwargs: object) -> dict[str, list[object]]:
+            return {"MetricDataResults": []}
+
+    class DeniedCost:
+        def get_cost_and_usage(self, **kwargs: object) -> dict[str, object]:
+            raise ClientError()
+
+    config = BedrockConfig(True, ("us-east-1",), 300, 24, True, 10)
+
+    def factory(service: str, region: str) -> object:
+        return DeniedCost() if service == "ce" else QuietWatch()
+
+    result = BedrockProvider(config, factory).fetch(start=NOW - timedelta(days=3), end=NOW, now=NOW)
+    assert result.samples == []
+    assert any("AccessDeniedException" in warning for warning in result.warnings)

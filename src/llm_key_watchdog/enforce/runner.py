@@ -23,8 +23,10 @@ import httpx
 from llm_key_watchdog.config import AppConfig, EnforceTarget, resolve_secret
 from llm_key_watchdog.enforce import aws_actions
 from llm_key_watchdog.errors import ProviderError
+from llm_key_watchdog.http import send
 from llm_key_watchdog.models import Alert, PlannedAction, severity_at_least, utc_stamp
 from llm_key_watchdog.providers.anthropic import ANTHROPIC_VERSION
+from llm_key_watchdog.providers.bedrock import _client_error_code, _is_aws_failure
 from llm_key_watchdog.store import Store
 
 OPENAI_ADMIN_KEYS = "https://platform.openai.com/settings/organization/admin-keys"
@@ -408,7 +410,15 @@ def _request(
     # only when they want the real path. Callers pass nothing; tests patch
     # httpx.Client in the live tests by replacing _request's client factory.
     with _http_client() as client:
-        response = client.request(method, url, headers=headers, json=json_body)
+        response = send(
+            client,
+            method,
+            url,
+            provider=provider,
+            label=method,
+            headers=headers,
+            json_body=json_body,
+        )
     if response.status_code >= 300:
         raise ProviderError(f"{method} failed with HTTP {response.status_code}")
 
@@ -435,18 +445,33 @@ def _aws_client() -> Any:
     return boto3.client("iam", region_name="us-east-1")
 
 
+def _aws_call(action: str, call: Callable[[], None]) -> None:
+    try:
+        call()
+    except Exception as exc:
+        if not _is_aws_failure(exc):
+            raise
+        if type(exc).__name__ == "ClientError" or "ClientError" in {cls.__name__ for cls in type(exc).__mro__}:
+            raise ProviderError(f"IAM {action} returned {_client_error_code(exc)}") from exc
+        raise ProviderError(f"IAM {action} failed ({type(exc).__name__})") from exc
+
+
 def _aws_deactivate(config: AppConfig, target: EnforceTarget) -> None:
     del config
-    _aws_client().update_access_key(
-        UserName=target.iam_user,
-        AccessKeyId=target.access_key_id,
-        Status="Inactive",
-    )
+
+    def call() -> None:
+        _aws_client().update_access_key(
+            UserName=target.iam_user,
+            AccessKeyId=target.access_key_id,
+            Status="Inactive",
+        )
+
+    _aws_call("UpdateAccessKey", call)
 
 
 def _aws_deny(config: AppConfig, target: EnforceTarget) -> None:
     del config
-    aws_actions.put_deny(_aws_client(), target.iam_user)
+    _aws_call("PutUserPolicy", lambda: aws_actions.put_deny(_aws_client(), target.iam_user))
 
 
 def _link_for(provider: str) -> str:
