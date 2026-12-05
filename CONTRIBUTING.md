@@ -10,6 +10,7 @@ python3 -m venv .venv
 .venv/bin/mypy
 .venv/bin/pytest
 .venv/bin/llm-key-watchdog scan . --no-env
+.venv/bin/llm-key-watchdog validate --config examples/watchdog.example.yaml
 .venv/bin/llm-key-watchdog --demo
 ```
 

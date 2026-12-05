@@ -24,6 +24,7 @@ import httpx
 
 from llm_key_watchdog.config import HttpProviderConfig, resolve_secret
 from llm_key_watchdog.errors import ProviderError
+from llm_key_watchdog.http import body_json, send
 from llm_key_watchdog.models import FetchResult, UsageSample
 from llm_key_watchdog.parsing import as_dict, as_int, as_list, json_object, opt_str
 
@@ -101,14 +102,18 @@ class AnthropicProvider:
         pages: list[dict[str, Any]] = []
         query = list(params)
         for _ in range(_MAX_PAGES):
-            response = self._client.get(
+            response = send(
+                self._client,
+                "GET",
                 f"{self._config.base_url}{path}",
+                provider="Anthropic",
+                label=path,
                 headers=headers,
                 params=tuple(query),
             )
             if response.status_code != 200:
                 raise ProviderError(f"Anthropic {path} returned HTTP {response.status_code}: {_safe_body(response)}")
-            body = json_object(response.json(), field=path)
+            body = json_object(body_json(response, provider="Anthropic", label=path), field=path)
             pages.append(body)
             if not body.get("has_more"):
                 return pages

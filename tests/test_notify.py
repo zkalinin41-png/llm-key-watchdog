@@ -5,6 +5,7 @@ from email.message import EmailMessage
 from typing import Any
 
 import httpx
+import pytest
 
 from llm_key_watchdog.config import default_config
 from llm_key_watchdog.demo import DEMO_NOW
@@ -88,6 +89,23 @@ def test_email_uses_the_injected_smtp() -> None:
     ).send([_alert()])
     assert sent[0]["To"] == "ops@example.test"
     assert "key_synth" in sent[0].get_content()
+
+
+def test_slack_network_error_does_not_include_the_webhook(monkeypatch: Any) -> None:
+    del monkeypatch
+    secret = "https://hooks.example.test/services/T00/B00/secret-token"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("dns failed", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(RuntimeError, match="request failed") as caught:
+            SlackNotifier(secret, client).send([_alert()])
+    finally:
+        client.close()
+    assert secret not in str(caught.value)
+    assert "secret-token" not in str(caught.value)
 
 
 def test_disabled_notifiers_are_not_built(monkeypatch: Any) -> None:

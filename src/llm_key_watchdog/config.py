@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from llm_key_watchdog.errors import ConfigError
+from llm_key_watchdog.errors import ConfigError, io_reason
 
 DEFAULT_IGNORE: tuple[str, ...] = (
     ".git/**",
@@ -284,24 +284,124 @@ def default_config() -> AppConfig:
     )
 
 
+def resolve_config_path(path: str | None) -> str | None:
+    """Return the config path check would read, or None when the defaults apply."""
+
+    if path is not None:
+        return path
+    env_path = os.environ.get("WATCHDOG_CONFIG", "").strip()
+    if env_path:
+        return env_path
+    if Path("watchdog.yaml").is_file():
+        return "watchdog.yaml"
+    return None
+
+
 def load_config(path: str | None) -> AppConfig:
+    path = resolve_config_path(path)
     if path is None:
-        env_path = os.environ.get("WATCHDOG_CONFIG", "").strip()
-        if env_path:
-            path = env_path
-        elif Path("watchdog.yaml").is_file():
-            path = "watchdog.yaml"
-        else:
-            return default_config()
+        return default_config()
     file_path = Path(path)
     if not file_path.is_file():
         raise ConfigError(f"config file not found: {path}")
-    loaded = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    try:
+        text = file_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path}: file is not valid UTF-8 at byte {exc.start}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {io_reason(exc)}") from exc
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(_yaml_error(path, exc)) from exc
     if loaded is None:
         return default_config()
     if not isinstance(loaded, dict):
         raise ConfigError("config root must be a mapping")
     return _merge(loaded)
+
+
+def describe_config(config: AppConfig, source: str) -> str:
+    """Human summary. Secret values are reported as set or missing, never printed."""
+
+    budgets = (
+        ", ".join(f"{item.metric}/{item.window}={item.amount:g}" for item in config.detect.budgets)
+        if config.detect.budgets
+        else "none"
+    )
+    lines = [
+        f"config: {source}",
+        f"state_path: {config.state_path}",
+        f"watch_interval_seconds: {config.watch_interval_seconds}",
+        "providers:",
+        (
+            f"  openai: enabled={_flag(config.openai.enabled)} "
+            f"bucket={config.openai.bucket_width} "
+            f"key={_secret(config.openai.admin_key, config.openai.admin_key_env)}"
+        ),
+        (
+            f"  anthropic: enabled={_flag(config.anthropic.enabled)} "
+            f"bucket={config.anthropic.bucket_width} "
+            f"key={_secret(config.anthropic.admin_key, config.anthropic.admin_key_env)}"
+        ),
+        (
+            f"  bedrock: enabled={_flag(config.bedrock.enabled)} "
+            f"regions={','.join(config.bedrock.regions)} "
+            f"cost_explorer={_flag(config.bedrock.cost_explorer)}"
+        ),
+        (f"detect: method={config.detect.method} timezone={config.detect.off_hours.timezone} budgets={budgets}"),
+        "notify:",
+        (
+            f"  slack: enabled={_flag(config.slack.enabled)} "
+            f"url={_secret(config.slack.webhook_url, config.slack.webhook_url_env)}"
+        ),
+        (
+            f"  telegram: enabled={_flag(config.telegram.enabled)} "
+            f"token={_secret(config.telegram.bot_token, config.telegram.bot_token_env)} "
+            f"chat={_secret(config.telegram.chat_id, config.telegram.chat_id_env)}"
+        ),
+        (
+            f"  webhook: enabled={_flag(config.webhook.enabled)} "
+            f"url={_secret(config.webhook.url, config.webhook.url_env)}"
+        ),
+        (f"  email: enabled={_flag(config.email.enabled)} host={_secret(config.email.host, config.email.host_env)}"),
+        "enforce:",
+        (
+            f"  enabled={_flag(config.enforce.enabled)} "
+            f"live={_flag(config.enforce.live)} "
+            f"targets={len(config.enforce.targets)}"
+        ),
+        (
+            f"  actions: openai={config.enforce.openai_action} "
+            f"anthropic={config.enforce.anthropic_action} "
+            f"aws={config.enforce.aws_action}"
+        ),
+        (
+            f"scan: min_entropy={config.scan.min_entropy:g} "
+            f"max_file_bytes={config.scan.max_file_bytes} "
+            f"git_history_max_commits={config.scan.git_history_max_commits}"
+        ),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _flag(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _secret(explicit: str, env_name: str) -> str:
+    return "set" if resolve_secret(explicit, env_name) else "missing"
+
+
+def _yaml_error(path: str, exc: yaml.YAMLError) -> str:
+    problem = getattr(exc, "problem", None)
+    detail = problem if isinstance(problem, str) and problem else "invalid YAML"
+    mark = getattr(exc, "problem_mark", None)
+    line = getattr(mark, "line", None)
+    column = getattr(mark, "column", None)
+    if isinstance(line, int) and isinstance(column, int):
+        return f"invalid YAML in {path}:{line + 1}:{column + 1}: {detail}"
+    return f"invalid YAML in {path}: {detail}"
 
 
 def _merge(raw: Mapping[str, Any]) -> AppConfig:

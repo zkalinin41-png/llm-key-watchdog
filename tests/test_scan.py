@@ -103,6 +103,12 @@ def test_git_history_finds_a_removed_key(tmp_path: Path) -> None:
     assert all(OPENAI not in item.message for item in history)
 
 
+def test_invalid_utf8_does_not_hide_an_ascii_key(tmp_path: Path) -> None:
+    (tmp_path / "mixed.txt").write_bytes(b"\xff" + OPENAI.encode("ascii") + b"\n")
+    findings = scan_path(tmp_path, default_config().scan, include_env=False)
+    assert any(item.rule_id == "openai-project-key" for item in findings)
+
+
 def test_env_scan(monkeypatch: object) -> None:
     # monkeypatch fixture is typed loosely here to keep the secret out of a long literal.
     from pytest import MonkeyPatch

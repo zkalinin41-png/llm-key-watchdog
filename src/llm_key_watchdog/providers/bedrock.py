@@ -54,10 +54,12 @@ class BedrockProvider:
     def fetch(self, *, start: datetime, end: datetime, now: datetime) -> FetchResult:
         result = FetchResult()
         for region in self._config.regions:
-            cloudwatch = self._factory("cloudwatch", region)
+            cloudwatch = _open_client(self._factory, "cloudwatch", region)
             models = _model_ids(cloudwatch, self._config.max_models, result, region)
             for model in models:
-                payload = cloudwatch.get_metric_data(
+                payload = _invoke(
+                    cloudwatch,
+                    "get_metric_data",
                     MetricDataQueries=_queries(model, self._config.period_seconds),
                     StartTime=start,
                     EndTime=end,
@@ -94,7 +96,7 @@ class BedrockProvider:
                 "(product attributes start on 2026-09-01; the current day is still open)"
             )
             return []
-        client = self._factory("ce", "us-east-1")
+        client = _open_client(self._factory, "ce", "us-east-1")
         samples: list[UsageSample] = []
         token: str | None = None
         for _ in range(_MAX_PAGES):
@@ -169,7 +171,7 @@ def _model_ids(client: Any, limit: int, result: FetchResult, region: str) -> lis
         kwargs: dict[str, Any] = {"Namespace": "AWS/Bedrock", "MetricName": "Invocations"}
         if token:
             kwargs["NextToken"] = token
-        page = client.list_metrics(**kwargs)
+        page = _invoke(client, "list_metrics", **kwargs)
         if not isinstance(page, Mapping):
             raise ProviderError("CloudWatch ListMetrics did not return an object")
         metrics = page.get("Metrics", [])
@@ -324,6 +326,48 @@ def _group_labels(keys: object) -> tuple[str, str]:
         else:
             region = key
     return model, region
+
+
+def _is_aws_failure(exc: BaseException) -> bool:
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if "BotoCoreError" in names or "ClientError" in names:
+        return True
+    return type(exc).__name__ in {
+        "NoCredentialsError",
+        "PartialCredentialsError",
+        "NoRegionError",
+        "EndpointConnectionError",
+        "ConnectTimeoutError",
+        "ReadTimeoutError",
+        "ClientError",
+    }
+
+
+def _open_client(factory: AwsFactory, service: str, region: str) -> Any:
+    try:
+        return factory(service, region)
+    except ProviderError:
+        raise
+    except Exception as exc:
+        if not _is_aws_failure(exc):
+            raise
+        if type(exc).__name__ == "ClientError" or "ClientError" in {cls.__name__ for cls in type(exc).__mro__}:
+            raise ProviderError(f"Bedrock {service} client returned {_client_error_code(exc)}") from exc
+        raise ProviderError(f"Bedrock {service} client failed ({type(exc).__name__})") from exc
+
+
+def _invoke(client: Any, method: str, **kwargs: Any) -> Any:
+    try:
+        function = getattr(client, method)
+        return function(**kwargs)
+    except ProviderError:
+        raise
+    except Exception as exc:
+        if not _is_aws_failure(exc):
+            raise
+        if type(exc).__name__ == "ClientError" or "ClientError" in {cls.__name__ for cls in type(exc).__mro__}:
+            raise ProviderError(f"CloudWatch {method} returned {_client_error_code(exc)}") from exc
+        raise ProviderError(f"CloudWatch {method} failed ({type(exc).__name__})") from exc
 
 
 def _client_error_code(exc: BaseException) -> str:

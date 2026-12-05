@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import smtplib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -28,9 +28,7 @@ class SlackNotifier:
         self._client = client
 
     def send(self, alerts: list[Alert]) -> None:
-        response = self._client.post(self._url, json={"text": format_alerts(alerts)[:3500]})
-        if response.status_code >= 300:
-            raise RuntimeError(f"Slack webhook returned HTTP {response.status_code}")
+        _post(self._client, self._url, {"text": format_alerts(alerts)[:3500]}, label="Slack webhook")
 
 
 class TelegramNotifier:
@@ -42,12 +40,12 @@ class TelegramNotifier:
         self._client = client
 
     def send(self, alerts: list[Alert]) -> None:
-        response = self._client.post(
+        _post(
+            self._client,
             f"https://api.telegram.org/bot{self._token}/sendMessage",
-            json={"chat_id": self._chat_id, "text": format_alerts(alerts)[:4000]},
+            {"chat_id": self._chat_id, "text": format_alerts(alerts)[:4000]},
+            label="Telegram sendMessage",
         )
-        if response.status_code >= 300:
-            raise RuntimeError(f"Telegram sendMessage returned HTTP {response.status_code}")
 
 
 class WebhookNotifier:
@@ -58,9 +56,7 @@ class WebhookNotifier:
         self._client = client
 
     def send(self, alerts: list[Alert]) -> None:
-        response = self._client.post(self._url, json=payload(alerts))
-        if response.status_code >= 300:
-            raise RuntimeError(f"webhook returned HTTP {response.status_code}")
+        _post(self._client, self._url, payload(alerts), label="webhook")
 
 
 class EmailNotifier:
@@ -210,6 +206,17 @@ def payload(alerts: list[Alert]) -> dict[str, object]:
             for alert in alerts
         ],
     }
+
+
+def _post(client: httpx.Client, url: str, body: Mapping[str, object], *, label: str) -> None:
+    try:
+        response = client.post(url, json=body)
+    except httpx.TimeoutException as exc:
+        raise RuntimeError(f"{label} timed out") from exc
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"{label} request failed ({exc.__class__.__name__})") from exc
+    if response.status_code >= 300:
+        raise RuntimeError(f"{label} returned HTTP {response.status_code}")
 
 
 def _public_error(exc: Exception) -> str:

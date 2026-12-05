@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from llm_key_watchdog import __version__
+from llm_key_watchdog.errors import WatchdogError, io_reason
 from llm_key_watchdog.scan.patterns import RULES
 from llm_key_watchdog.scan.scanner import Finding
+
+
+def write_sarif(path: Path, findings: list[Finding]) -> None:
+    try:
+        path.write_text(render_sarif(findings), encoding="utf-8")
+    except OSError as exc:
+        raise WatchdogError(f"cannot write SARIF report to {path}: {io_reason(exc)}") from exc
 
 
 def render_sarif(findings: list[Finding]) -> str:

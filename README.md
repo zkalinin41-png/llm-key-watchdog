@@ -32,6 +32,14 @@ To point it at a real account, copy `examples/watchdog.example.yaml` to `watchdo
 
 `check` exits 0 when there is nothing new, 1 when it stored a new alert, and 2 when configuration or a provider call failed and there were no alerts. `--demo` exits 0. It is labeled synthetic and does not use your config's live flag.
 
+`validate` only loads the config. It prints which providers, notifiers, and kill-switch gates are on, and whether each secret is set or missing. It does not print the secret and it does not open the state database. Exit 0 means the file loaded. Exit 2 is a config error. An empty file is valid and uses the defaults. Invalid YAML names the file, line, and column:
+
+```text
+config error: invalid YAML in /tmp/bad.yaml:2:9: mapping values are not allowed here
+```
+
+That line is from `validate --config /tmp/bad.yaml` on a file whose second line was `foo: bar: baz`.
+
 ## How it works
 
 ```mermaid
@@ -55,7 +63,7 @@ flowchart LR
 
 Provider adapters share one interface and return closed time buckets. The first check for a series stores every closed bucket except the newest, then scores only that newest bucket. Later checks score each closed bucket that was not stored yet. Open buckets, whose end is still in the future, are dropped so a partial hour is not compared with a full one. State is a SQLite file. There is no external service.
 
-`check` runs once (cron or GitHub Actions). `watch` repeats it. `scan` looks for leaked keys. `enforce` is not a separate command: pass `--enforce` to `check` or `watch`.
+`check` runs once (cron or GitHub Actions). `watch` repeats it. `validate` loads the config and prints what is enabled. `forecast` projects stored spend to the end of the month. `scan` looks for leaked keys. `enforce` is not a separate command: pass `--enforce` to `check` or `watch`.
 
 ## Detection
 
@@ -136,7 +144,22 @@ llm-key-watchdog scan .
 llm-key-watchdog scan . --git-history --sarif results.sarif
 ```
 
-Exit 0 means no findings, 1 means at least one, 2 means the path or git command failed. Text output is redacted (`sk-proj-ab...wxyz`). SARIF is 2.1.0 for GitHub code scanning. `--no-env` skips the process environment. `--git-history` scans added lines in recent patches (`scan.git_history_max_commits`, default 200).
+Exit 0 means no findings, 1 means at least one, 2 means the path, the git command, or the SARIF write failed. Text output is redacted (`sk-proj-ab...wxyz`). SARIF is 2.1.0 for GitHub code scanning. `--no-env` skips the process environment. `--git-history` scans added lines in recent patches (`scan.git_history_max_commits`, default 200). A missing parent directory for `--sarif` looks like this:
+
+```text
+error: cannot write SARIF report to /tmp/no-such-dir/out.sarif: directory does not exist
+```
+
+`scan /tmp/empty-scan --no-env --sarif /tmp/no-such-dir/out.sarif` printed that on stderr and `No leaked-key findings.` on stdout, then exited 2.
+
+The repository root `action.yml` is a composite action that installs this package and runs `scan --no-env`. It does not upload the SARIF file. Set `git-history` to `true` only after `actions/checkout` with `fetch-depth: 0`.
+
+```yaml
+- uses: actions/checkout@v4
+- uses: zkalinin41-png/llm-key-watchdog@main
+```
+
+`.pre-commit-hooks.yaml` defines hook id `llm-key-watchdog-scan`. The hook runs `llm-key-watchdog scan --no-env` on the working tree. pre-commit requires `rev` to be a tag or commit. This repository does not publish a tag. Pin `rev` to the commit you want.
 
 | Rule | Why it matches |
 | --- | --- |
@@ -198,10 +221,59 @@ Provider spend limits are the cap. This tool is a second view, a repo scan, and 
 ## Run modes
 
 ```bash
+llm-key-watchdog validate --config watchdog.yaml
 llm-key-watchdog check --config watchdog.yaml
 llm-key-watchdog check --config watchdog.yaml --enforce
 llm-key-watchdog watch --config watchdog.yaml --interval 300
+llm-key-watchdog forecast --config watchdog.yaml
 llm-key-watchdog --demo
+```
+
+`validate --config examples/watchdog.example.yaml` printed:
+
+```text
+config: examples/watchdog.example.yaml
+state_path: .llm-key-watchdog/state.sqlite
+watch_interval_seconds: 300
+providers:
+  openai: enabled=false bucket=1h key=missing
+  anthropic: enabled=false bucket=1h key=missing
+  bedrock: enabled=false regions=us-east-1 cost_explorer=false
+detect: method=median_mad timezone=America/New_York budgets=none
+notify:
+  slack: enabled=false url=missing
+  telegram: enabled=false token=missing chat=missing
+  webhook: enabled=false url=missing
+  email: enabled=false host=missing
+enforce:
+  enabled=false live=false targets=0
+  actions: openai=delete_key anthropic=disable_key aws=deactivate_access_key
+scan: min_entropy=3 max_file_bytes=1000000 git_history_max_commits=200
+```
+
+`forecast` reads `spend_usd` rows already in the state database and projects a linear run-rate to the end of the current month. Month boundaries use `detect.off_hours.timezone`, the same clock as budget days. It does not call a provider. Days with no stored row count as zero, so a short lookback understates the month. The pace window for each provider and project starts at that group's earliest stored bucket.
+
+```text
+elapsed = now - first_bucket_start
+remaining = month_end - now
+projected = stored + stored * remaining / elapsed
+```
+
+A day `spend_usd` budget is printed as `amount` times the number of days in the month, per provider and project. That line is a comparison. It does not create a monthly alert. Exit 2 means the state file is missing or is not a file. `forecast` does not create the database.
+
+One stored row, OpenAI project `proj`, `spend_usd` 100 at `2026-12-01T00:00:00Z`, timezone UTC, day budget 1, produced this at the timestamp in `through`:
+
+```text
+forecast: 2026-12 timezone=UTC
+through: 2026-12-05T20:25:56Z
+month ends: 2027-01-01T00:00:00Z
+pace window starts: 2026-12-01T00:00:00Z
+provider project stored_usd projected_month_end_usd
+openai proj 100.00 639.00
+total - 100.00 639.00
+day budget 1.00 USD extended across 31 days is 31.00 USD per provider and project
+openai proj projected month-end is above that extended day budget
+Linear run-rate of stored spend. Missing days count as zero. No provider was called.
 ```
 
 `examples/cron.txt` is a crontab line. `examples/github-actions.yml` is a workflow you can copy. It is not installed as a workflow of this repository, so CI does not try to call your providers.
@@ -217,7 +289,7 @@ Mount the config and a writable state directory when you run `check`. The image 
 
 ## Config reference
 
-Unknown keys are an error. `examples/watchdog.example.yaml` is a valid file with every provider, notifier, and the kill switch turned off. Secrets stay in the environment or in the gitignored copy.
+Unknown keys are an error. An empty file, a file of only comments, or a YAML `null` document loads the defaults. `examples/watchdog.example.yaml` is a valid file with every provider, notifier, and the kill switch turned off. Secrets stay in the environment or in the gitignored copy. `validate` reports each secret as `set` or `missing`.
 
 | Key | Default | Notes |
 | --- | --- | --- |
@@ -246,6 +318,7 @@ Unknown keys are an error. `examples/watchdog.example.yaml` is a valid file with
 - HIPAA-enabled Anthropic organizations are rejected by the analytics API (the docs say HTTP 400).
 - Mistral keys have no documented prefix, so the scan will miss them unless the line mentions Mistral.
 - This is not a guarantee. A delayed export can bill past a threshold before the tool sees it. IAM changes are eventually consistent. Deleting a key does not refund spend that already happened.
+- `forecast` is a linear run-rate of stored `spend_usd` rows. It is not an invoice, and it is not a provider budget. Missing days count as zero.
 
 ## Roadmap
 

@@ -1,0 +1,8 @@
+- id: llm-key-watchdog-scan
+  name: Scan for leaked LLM API keys
+  description: Fail when a file contains an OpenAI, Anthropic, AWS, Google, OpenRouter, or Mistral API key.
+  entry: llm-key-watchdog
+  language: python
+  args: ["scan", "--no-env"]
+  pass_filenames: false
+  always_run: true

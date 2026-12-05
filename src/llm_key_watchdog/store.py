@@ -7,6 +7,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from llm_key_watchdog.errors import WatchdogError, io_reason
 from llm_key_watchdog.models import Alert, PlannedAction, utc_stamp
 
 
@@ -19,13 +20,25 @@ def _like(value: str) -> str:
 
 
 class Store:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, create: bool = True) -> None:
         self.path = path
-        if path != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path)
-        self._conn.row_factory = sqlite3.Row
-        self._init()
+        try:
+            if path != ":memory:":
+                target = Path(path)
+                if create:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                elif not target.is_file():
+                    raise WatchdogError(f"state database not found: {path}")
+            self._conn = sqlite3.connect(path)
+            self._conn.row_factory = sqlite3.Row
+            self._init()
+        except WatchdogError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            conn = getattr(self, "_conn", None)
+            if conn is not None:
+                conn.close()
+            raise WatchdogError(f"cannot open state database {path}: {io_reason(exc)}") from exc
 
     def close(self) -> None:
         self._conn.close()
@@ -116,6 +129,21 @@ class Store:
             (prefix, suffix, start, end),
         ).fetchall()
         return [float(row["value"]) for row in rows]
+
+    def metric_rows(self, metric: str, *, start: str, end: str) -> list[tuple[str, str, float]]:
+        """Return ``(series_key, bucket_start, value)`` for one metric in ``[start, end)``."""
+
+        suffix = "%|" + _like(metric)
+        rows = self._conn.execute(
+            """
+            SELECT series_key, bucket_start, value FROM observations
+            WHERE series_key LIKE ? ESCAPE '\\'
+              AND bucket_start >= ? AND bucket_start < ?
+            ORDER BY series_key ASC, bucket_start ASC
+            """,
+            (suffix, start, end),
+        ).fetchall()
+        return [(str(row["series_key"]), str(row["bucket_start"]), float(row["value"])) for row in rows]
 
     def count_distinct_buckets(self, provider: str) -> int:
         prefix = _like(provider) + "|%"
