@@ -1,6 +1,6 @@
 # Decisions
 
-Short ADR log. Add an entry when a choice is made or reversed. Status is `accepted` unless noted. Do not re-argue an entry in a later one; supersede it.
+Short ADR log. Open this file only when a past decision matters. Add an entry when a choice is made or reversed. Status is `accepted` unless noted. Supersede an entry instead of re-arguing it. No logs or code.
 
 ## D1. Local SQLite, no hosted service
 

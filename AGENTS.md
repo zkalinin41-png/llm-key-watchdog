@@ -1,64 +1,61 @@
 # Agent notes
 
-Self-hosted CLI that baselines LLM spend, scans a tree for leaked keys, and can dry-run or (only with three separate opt-ins) revoke a key. Python 3.11+. Package name `llm-key-watchdog`. Version is `src/llm_key_watchdog/__init__.py` and `pyproject.toml` (currently 0.1.0). Not on PyPI.
+Self-hosted CLI for LLM spend baselines, leaked-key scans, and an opt-in kill switch. Python 3.11+. Package `llm-key-watchdog`, version 0.1.0 in `src/llm_key_watchdog/__init__.py` and `pyproject.toml`. Not on PyPI.
 
 ## Memory
 
-Update these at each milestone and before you end a turn:
+After a compaction, read only this file and the head of `docs/agent-memory/WORKLOG.md`. Open other files only when the task needs them.
 
-- [docs/agent-memory/WORKLOG.md](docs/agent-memory/WORKLOG.md) — what changed, why, what is next, open issues
-- [docs/agent-memory/DECISIONS.md](docs/agent-memory/DECISIONS.md) — short ADR when a decision is new or reversed
+Update memory at a milestone only, with a brief diff, including before you end a turn that shipped one. Never put logs, command output, or code in these files.
 
-Also read [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md). Do not put secrets in any of them.
+- `docs/agent-memory/WORKLOG.md` holds the last 3 to 5 milestones and stays about 60 lines.
+- Older worklog entries move to `docs/agent-memory/archive/`. That directory is never auto-loaded.
+- `docs/agent-memory/DECISIONS.md` is a short ADR, opened only when a past decision matters.
+- Human docs, not loaded by default: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`. No secrets.
 
 ## Layout
 
+Paths are under `src/llm_key_watchdog/` unless noted.
+
 | Path | Role |
 | --- | --- |
-| `src/llm_key_watchdog/cli.py` | `check`, `watch`, `scan`, `validate`, `forecast`, `--demo` |
-| `config.py` | YAML merge onto defaults. Unknown keys error. Secrets are `set` or `missing` in `validate`. |
-| `store.py` | SQLite at `state_path`. `:memory:` is allowed. |
-| `service.py` | One check: fetch, detect, notify, plan enforcement |
-| `providers/` | OpenAI, Anthropic, Bedrock. Shared `UsageProvider` in `providers/base.py`. |
-| `detect/` | Spikes, budgets, first-seen, off-hours |
-| `enforce/runner.py` | Kill switch. Live calls need every gate. |
-| `scan/` | Tree walk, git history, SARIF 2.1.0 |
-| `forecast.py` | Month-end linear run-rate of stored `spend_usd`. No network. |
-| `notify/dispatch.py` | Slack, Telegram, webhook, SMTP. Failures are warnings. |
-| `errors.py` | `ConfigError`, `ProviderError`, `WatchdogError`. `io_reason` for OS errors. |
-| `demo.py` | Synthetic config and samples. Ignores the on-disk config. |
-| `tests/fixtures/` | Recorded provider JSON. Offline tests only. |
-| `examples/watchdog.example.yaml` | Valid config. Everything off. |
-| `action.yml` | Composite action: `scan --no-env` |
-| `.pre-commit-hooks.yaml` | Hook id `llm-key-watchdog-scan` |
+| `cli.py` | check, watch, scan, validate, forecast, --demo |
+| `config.py` | YAML onto defaults. Unknown keys error. validate shows set or missing. |
+| `store.py` | SQLite. `:memory:` in tests. |
+| `service.py` | fetch, detect, notify, plan enforcement |
+| `providers/` | OpenAI, Anthropic, Bedrock |
+| `detect/` | spikes, budgets, first-seen, off-hours |
+| `enforce/runner.py` | Kill switch. Every gate required. |
+| `scan/` | tree, git history, SARIF 2.1.0 |
+| `forecast.py` | Month-end run-rate of stored spend. No network. |
+| `notify/dispatch.py` | Slack, Telegram, webhook, SMTP |
+| `errors.py` | ConfigError, ProviderError, WatchdogError |
+| `demo.py` | Synthetic. Ignores the on-disk config. |
+| `tests/fixtures/` | Offline provider JSON |
+| `examples/watchdog.example.yaml` | Valid config, everything off |
+| `action.yml` | scan --no-env |
+| `.pre-commit-hooks.yaml` | hook id llm-key-watchdog-scan |
 
 ## Conventions
 
-- Expected failures raise `WatchdogError` or `ConfigError`. The CLI prints one line and exits 2. Do not let `OSError`, `yaml.YAMLError`, or `httpx.RequestError` escape `main`.
-- Exit codes: `check` is 0 (quiet), 1 (new alert), 2 (config or provider failure with no alert). `scan` is 0, 1 (findings), 2 (path, git, or SARIF write). `--demo` is 0.
-- Provider requests stay on the documented endpoints in the adapter docstring. Update the fixture when the request changes. Do not guess an endpoint.
-- A cost row must not insert a zero into the token series, or the reverse.
-- Open buckets (`bucket_end` in the future) are dropped.
-- New scanner rules need a positive case and a negative case (placeholder, low entropy, or a documented example).
-- Tests use `httpx.MockTransport` and fake AWS clients. No paid API calls.
-- Do not commit `.env`, `watchdog.yaml`, or live keys. Redact scanner output.
-- Kill switch stays off unless `enforce.enabled`, `enforce.live`, and `--enforce` are all set. `--demo` always dry-runs. Tests cover dry-run and a mocked live path.
-- Ruff selects E, F, I, UP, B, SIM, RUF. Line length 120. Mypy is strict on `src` only.
+- ConfigError and WatchdogError print one line and exit 2. OS, YAML, and HTTP request errors must not escape main.
+- check: 0 quiet, 1 new alert, 2 failure with no alert. scan: 0, 1 findings, 2 path, git, or SARIF. demo: 0.
+- Do not guess provider endpoints. A cost row must not zero the token series, or the reverse. Drop open buckets.
+- New scanner rules need a positive case and a negative case.
+- Tests stay offline. No paid APIs. Do not commit `.env`, `watchdog.yaml`, or live keys.
+- Kill switch needs `enforce.enabled`, `enforce.live`, and `--enforce`. Demo always dry-runs.
+- Ruff E, F, I, UP, B, SIM, RUF. Line length 120. Mypy is strict on `src`.
 
 ## Commands
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-.venv/bin/ruff check src tests
-.venv/bin/ruff format --check src tests
-.venv/bin/mypy
-.venv/bin/pytest
-.venv/bin/llm-key-watchdog scan . --no-env
-.venv/bin/llm-key-watchdog validate --config examples/watchdog.example.yaml
-.venv/bin/llm-key-watchdog --demo
-```
+Setup: `python3 -m venv .venv` then `.venv/bin/pip install -e ".[dev]"`.
 
-CI (`.github/workflows/ci.yml`) runs that ruff, mypy, pytest, and scan pair on Python 3.11 and 3.12.
+Lint: `.venv/bin/ruff check src tests` and `.venv/bin/ruff format --check src tests`.
 
-There is no release script and no git tag. Shipping is a version bump in both version sites, a changelog note in the worklog, and a tag only when a human asks. `pre-commit` needs that tag or a commit in `rev`. Install from a checkout or `git+https://github.com/zkalinin41-png/llm-key-watchdog.git`.
+Typecheck: `.venv/bin/mypy`. Test: `.venv/bin/pytest`. Demo: `.venv/bin/llm-key-watchdog --demo`.
+
+Also run `scan . --no-env` and `validate --config examples/watchdog.example.yaml`.
+
+CI is `.github/workflows/ci.yml` on Python 3.11 and 3.12.
+
+Release: no script and no tag. Bump both version sites only when asked. pre-commit `rev` needs a tag or a commit. Install from a checkout or `git+https://github.com/zkalinin41-png/llm-key-watchdog.git`.
